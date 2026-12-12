@@ -12,7 +12,7 @@ ROM = ROOT / "PokemonEmerald_MeteorAfterstory_CN500.gba"
 
 @unittest.skipUnless(MGBA.is_file(), "Lua-enabled mGBA headless binary is unavailable")
 class MgbaLiveTests(unittest.TestCase):
-    def test_new_game_recorder_ui_and_real_story_functions(self):
+    def test_new_game_story_and_bag_regressions(self):
         result = subprocess.run(
             [str(MGBA), "-l", "6", "--script", str(SCRIPT), str(ROM)],
             cwd=ROOT,

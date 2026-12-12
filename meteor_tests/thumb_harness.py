@@ -23,8 +23,9 @@ class ThumbMachine:
     RESULT = 0x020015A2
     VAR_8004 = 0x020015B2
 
-    def __init__(self, rom_path=ROM_PATH):
+    def __init__(self, rom_path=ROM_PATH, allow_engine_code=False):
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_LITTLE_ENDIAN)
+        self.allow_engine_code = allow_engine_code
         self.uc.mem_map(self.ROM_BASE, 0x2000000, UC_PROT_ALL)
         self.uc.mem_write(self.ROM_BASE, Path(rom_path).read_bytes())
         self.uc.mem_map(0x02000000, 0x40000, UC_PROT_ALL)
@@ -34,6 +35,7 @@ class ThumbMachine:
         self.flags = set()
         self.bag_result = 1
         self.bag_calls = []
+        self.heap = 0x02030000
         self.handlers = {
             0x081267E4: self._var_get,
             0x08126878: self._var_set,
@@ -47,11 +49,44 @@ class ThumbMachine:
     def set_save_location(self, group, number, x, y):
         self.uc.mem_write(self.SAVE, struct.pack("<hhBB", x, y, group, number))
 
-    def call(self, address, *args):
+    def initialize_bag(self):
+        self.uc.mem_write(0x03005048, struct.pack("<I", 0x02008000))
+        self.handlers.pop(0x0816D2D0, None)
+        self.handlers[0x080A1380] = lambda: 0
+        self.handlers[0x08005E70] = lambda: 0
+        self.handlers[0x081872DC] = self._alloc_zeroed
+        self.handlers[0x08187384] = lambda: 0
+        pockets = (
+            (0x560, 30, 0),
+            (0x650, 16, 1),
+            (0x690, 64, 2),
+            (0x790, 46, 3),
+            (0x5D8, 30, 4),
+        )
+        for index, (offset, capacity, pocket_id) in enumerate(pockets):
+            address = 0x02006BB8 + index * 8
+            self.uc.mem_write(address, struct.pack("<IHH", self.SAVE + offset, capacity | (pocket_id << 10), 0))
+
+    def set_bag_slot(self, pocket, index, item_id, quantity):
+        slots = struct.unpack("<I", self.uc.mem_read(0x02006BB8 + pocket * 8, 4))[0]
+        key = struct.unpack("<H", self.uc.mem_read(0x020080AC, 2))[0]
+        self.uc.mem_write(slots + index * 4, struct.pack("<HH", item_id, quantity ^ key))
+
+    def bag_slot(self, pocket, index):
+        slots = struct.unpack("<I", self.uc.mem_read(0x02006BB8 + pocket * 8, 4))[0]
+        item_id, quantity = struct.unpack("<HH", self.uc.mem_read(slots + index * 4, 4))
+        key = struct.unpack("<H", self.uc.mem_read(0x020080AC, 2))[0]
+        return item_id, quantity ^ key
+
+    def pc_slot(self, index):
+        return struct.unpack("<HH", self.uc.mem_read(self.SAVE + 0x498 + index * 4, 4))
+
+    def call(self, address, *args, return_address=None):
         for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
             self.uc.reg_write(reg, value)
+        self.return_address = self.RETURN if return_address is None else return_address
         self.uc.reg_write(UC_ARM_REG_SP, 0x03007F00)
-        self.uc.reg_write(UC_ARM_REG_LR, self.RETURN | 1)
+        self.uc.reg_write(UC_ARM_REG_LR, self.return_address | 1)
         self.uc.reg_write(UC_ARM_REG_PC, address | 1)
         self.uc.emu_start(address | 1, 0, count=20000)
         return self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
@@ -64,11 +99,11 @@ class ThumbMachine:
         self.uc.reg_write(UC_ARM_REG_PC, self.uc.reg_read(UC_ARM_REG_LR))
 
     def _code_hook(self, uc, address, size, _):
-        if address == self.RETURN:
+        if address == getattr(self, "return_address", self.RETURN):
             uc.emu_stop()
         elif address in self.handlers:
-            self._return(self.handlers[address]() & 0xFFFF)
-        elif self.ROM_BASE <= address < 0x09B00000:
+            self._return(self.handlers[address]())
+        elif not self.allow_engine_code and self.ROM_BASE <= address < 0x09B00000:
             raise AssertionError(f"unstubbed engine call at 0x{address:08X}")
 
     def _var_get(self):
@@ -92,3 +127,10 @@ class ThumbMachine:
     def _add_bag_item(self):
         self.bag_calls.append((self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF, self.uc.reg_read(UC_ARM_REG_R1) & 0xFFFF))
         return self.bag_result
+
+    def _alloc_zeroed(self):
+        size = self.uc.reg_read(UC_ARM_REG_R0)
+        address = self.heap
+        self.uc.mem_write(address, bytes(size))
+        self.heap += (size + 3) & ~3
+        return address

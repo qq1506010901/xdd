@@ -93,7 +93,7 @@ CLONED_MAPS = [
 class BaselineIsolationTests(unittest.TestCase):
     def test_upload_and_final_hashes_and_size(self):
         self.assertEqual(hashlib.sha1(BASE).hexdigest(), "3d2825bc6677dbd9f611267c4105cdfa9c52c441")
-        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "9ebd18ee230166b24c730d21dcb06274a0b4f31e")
+        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "ee04f5ed7b28c83e2c4b361284a18cc8246b6539")
         self.assertEqual(len(BASE), 0x2000000)
         self.assertEqual(len(ROM), 0x2000000)
 
@@ -112,6 +112,7 @@ class BaselineIsolationTests(unittest.TestCase):
         external += [(offset, offset + 4) for _, offset, _, _, _ in CLONED_MAPS]
         external += [(0xF8A588, 0xF8A58C), (0xF8AED4, 0xF8AED8)]
         allowed = external + [(0x1B00000, 0x1B02AC0)]
+        allowed += [(start, start + len(after)) for start, _, after, _ in review_fixes.UPGRADE_PATCHES]
 
         def is_allowed(offset):
             return any(start <= offset < end for start, end in allowed)
@@ -297,12 +298,26 @@ class ScriptIntegrationTests(unittest.TestCase):
             self.assertNotEqual(ROM.find(b"\xff", file_offset(pointer), 0x1B02659), -1)
 
 
+def without_bag_upgrades(data):
+    reverted = bytearray(data)
+    for start, before, after, _ in review_fixes.UPGRADE_PATCHES:
+        if reverted[start:start + len(after)] != after:
+            raise AssertionError(f"unexpected upgraded bytes at 0x{start:X}")
+        reverted[start:start + len(before)] = before
+    return reverted
+
+
 class ReviewFixToolTests(unittest.TestCase):
     def test_already_fixed_input_is_idempotent(self):
         self.assertEqual(review_fixes.apply_fixes(ROM), ROM)
 
+    def test_reviewed_output_receives_bag_upgrades(self):
+        reviewed = without_bag_upgrades(ROM)
+        self.assertEqual(hashlib.sha1(reviewed).hexdigest(), review_fixes.REVIEWED_OUTPUT_SHA1)
+        self.assertEqual(review_fixes.apply_fixes(bytes(reviewed)), ROM)
+
     def test_reviewed_pre_fix_input_is_repaired(self):
-        pre_fix = bytearray(ROM)
+        pre_fix = without_bag_upgrades(ROM)
         patches = [
             (review_fixes.SIGNAL_MAP_ORDER_OFFSET, review_fixes.SIGNAL_MAP_ORDER_BEFORE, review_fixes.SIGNAL_MAP_ORDER_AFTER),
             (review_fixes.ITEM_TASK_ID_OFFSET, review_fixes.ITEM_TASK_ID_BEFORE, review_fixes.ITEM_TASK_ID_AFTER),
@@ -316,7 +331,7 @@ class ReviewFixToolTests(unittest.TestCase):
         self.assertEqual(review_fixes.apply_fixes(bytes(pre_fix)), ROM)
 
     def test_locator_only_fixed_input_receives_item_hook_fix(self):
-        intermediate = bytearray(ROM)
+        intermediate = without_bag_upgrades(ROM)
         for start, before, after in (
             (review_fixes.ITEM_TASK_ID_OFFSET, review_fixes.ITEM_TASK_ID_BEFORE, review_fixes.ITEM_TASK_ID_AFTER),
             (review_fixes.MENU_LIST_OFFSET, review_fixes.MENU_LIST_BEFORE, review_fixes.MENU_LIST_AFTER),
@@ -326,7 +341,7 @@ class ReviewFixToolTests(unittest.TestCase):
         self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), ROM)
 
     def test_item_hook_fixed_input_receives_multichoice_fix(self):
-        intermediate = bytearray(ROM)
+        intermediate = without_bag_upgrades(ROM)
         start = review_fixes.MENU_LIST_OFFSET
         intermediate[start:start + len(review_fixes.MENU_LIST_AFTER)] = review_fixes.MENU_LIST_BEFORE
         self.assertEqual(hashlib.sha1(intermediate).hexdigest(), review_fixes.ITEM_FIXED_SHA1)

@@ -3,6 +3,10 @@ local RESULT = 0x020015A2
 local CONTEXT = 0x03001544
 local MENU_WAIT = 0x09B010B8
 local RETURN = 0x03007E00
+local BAG_POCKETS = 0x02006BB8
+local SAVE2_PTR = 0x03005048
+local CHECK_BAG_HAS_SPACE = 0x0816CBB8
+local ADD_BAG_ITEM = 0x0816D2D0
 local registers = {'r0','r1','r2','r3','r4','r5','r6','r7','r8','r9','r10','r11','r12','sp','lr','pc','cpsr'}
 
 local function frames(n)
@@ -16,7 +20,8 @@ local function press(key, releaseFrames)
     frames(releaseFrames or 35)
 end
 
-local function callThumb(address, a0, a1, a2, a3)
+local function callThumb(address, a0, a1, a2, a3, returnAddress)
+    local destination = returnAddress or RETURN
     local saved = {}
     for _, name in ipairs(registers) do saved[name] = emu:readRegister(name) end
     for i = 0, 3 do emu:writeRegister('r' .. i, 0) end
@@ -25,12 +30,12 @@ local function callThumb(address, a0, a1, a2, a3)
     emu:writeRegister('r2', a2 or 0)
     emu:writeRegister('r3', a3 or 0)
     emu:writeRegister('cpsr', saved.cpsr | 0x20 | 0x80)
-    emu:writeRegister('lr', RETURN | 1)
+    emu:writeRegister('lr', destination | 1)
     emu:writeRegister('pc', address | 1)
     for steps = 1, 20000 do
         emu:step()
         local pc = emu:readRegister('pc')
-        if pc >= RETURN and pc <= RETURN + 8 then
+        if pc >= destination and pc <= destination + 8 then
             local result = emu:readRegister('r0') & 0xFFFF
             for _, name in ipairs(registers) do
                 if name ~= 'pc' and name ~= 'cpsr' then emu:writeRegister(name, saved[name]) end
@@ -47,6 +52,38 @@ local function saveBlock()
     local save = emu:read32(SAVE_PTR)
     assert(save >= 0x02000000 and save < 0x02040000, 'invalid SaveBlock1 pointer')
     return save
+end
+
+local function bagSlotAddress(pocket, index)
+    return emu:read32(BAG_POCKETS + pocket * 8) + index * 4
+end
+
+local function writeBagSlot(pocket, index, item, quantity)
+    local save2 = emu:read32(SAVE2_PTR)
+    local key = emu:read16(save2 + 0xAC)
+    local slot = bagSlotAddress(pocket, index)
+    emu:write16(slot, item)
+    emu:write16(slot + 2, quantity ~ key)
+end
+
+local function assertBagSlot(pocket, index, item, quantity)
+    local save2 = emu:read32(SAVE2_PTR)
+    local key = emu:read16(save2 + 0xAC)
+    local slot = bagSlotAddress(pocket, index)
+    assert(emu:read16(slot) == item, 'bag item changed unexpectedly')
+    assert((emu:read16(slot + 2) ~ key) == quantity, 'bag quantity changed unexpectedly')
+end
+
+local function itemsInPocket(pocket, count)
+    local items = {}
+    for item = 1, 873 do
+        if emu:read8(0x08731618 + item * 48 + 2) >> 3 == pocket then
+            items[#items + 1] = item
+            if #items == count then break end
+        end
+    end
+    assert(#items == count, 'not enough items for bag regression')
+    return items
 end
 
 local function injectStartedStory()
@@ -142,6 +179,33 @@ local function main()
     assert(emu:loadStateBuffer(startedState))
     save = saveBlock()
     assert(emu:read16(save + 0x158A) == 1 and emu:read16(save + 0x5D8) == 753, 'savestate round-trip lost story data')
+
+    assert(emu:loadStateBuffer(cleanState))
+    save = saveBlock()
+    local items = itemsInPocket(0, 32)
+    assert(callThumb(CHECK_BAG_HAS_SPACE, 874, 1) == 0, 'invalid item id reported free bag space')
+    for index = 0, 49 do emu:write32(save + 0x498 + index * 4, 0) end
+    for index = 0, 29 do writeBagSlot(0, index, items[index + 1], 999) end
+    local target = items[31]
+    assert(callThumb(ADD_BAG_ITEM, target, 1, 0, 0, 0x081B191A) == 0, 'PC withdrawal reinserted a full-bag item into the PC')
+    assert(emu:read32(save + 0x498) == 0, 'PC withdrawal fallback changed the first PC slot')
+    assert(callThumb(CHECK_BAG_HAS_SPACE, target, 7) == 1, 'full bag did not use available PC space')
+    assert(callThumb(ADD_BAG_ITEM, target, 7) == 1, 'full bag rejected an item despite PC space')
+    assert(emu:read16(save + 0x498) == target and emu:read16(save + 0x49A) == 7, 'overflow item was not stored in the PC')
+    for index = 0, 29 do assertBagSlot(0, index, items[index + 1], 999) end
+
+    local unavailable = items[32]
+    for index = 0, 49 do
+        emu:write16(save + 0x498 + index * 4, items[1])
+        emu:write16(save + 0x49A + index * 4, 999)
+    end
+    assert(callThumb(CHECK_BAG_HAS_SPACE, unavailable, 1) == 0, 'full bag and PC incorrectly reported free space')
+    assert(callThumb(ADD_BAG_ITEM, unavailable, 1) == 0, 'full bag and PC accepted an item')
+    for index = 0, 49 do
+        assert(emu:read16(save + 0x498 + index * 4) == items[1], 'failed add changed a PC item')
+        assert(emu:read16(save + 0x49A + index * 4) == 999, 'failed add changed a PC quantity')
+    end
+    assert(emu:read8(0x0873C0EE) == 1, 'key-item context menu does not expose Toss')
 end
 
 local ok, err = xpcall(main, debug.traceback)
