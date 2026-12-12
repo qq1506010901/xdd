@@ -6,7 +6,6 @@ from pathlib import Path
 
 from meteor_tools.script_disasm import disassemble
 from meteor_tools import apply_review_fixes as review_fixes
-from meteor_tools import apply_exp_boost as exp_boost
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,11 +14,6 @@ BASE_PATH = ROOT / ".uploads" / "b85fce9c-8152-4c34-9c05-f8a06f05442a_PokemonEme
 ROM = ROM_PATH.read_bytes()
 BASE = BASE_PATH.read_bytes()
 ROM_BASE = 0x08000000
-
-# The reviewed release before the optional fast-leveling tables were applied.
-FIXED = bytearray(ROM)
-FIXED[exp_boost.EXP_TABLE_OFFSET:exp_boost.EXP_TABLE_OFFSET + exp_boost.TABLE_SIZE] = exp_boost.ORIGINAL_TABLES
-FIXED = bytes(FIXED)
 
 
 def file_offset(address):
@@ -99,8 +93,7 @@ CLONED_MAPS = [
 class BaselineIsolationTests(unittest.TestCase):
     def test_upload_and_final_hashes_and_size(self):
         self.assertEqual(hashlib.sha1(BASE).hexdigest(), "3d2825bc6677dbd9f611267c4105cdfa9c52c441")
-        self.assertEqual(hashlib.sha1(FIXED).hexdigest(), review_fixes.REVIEWED_OUTPUT_SHA1)
-        self.assertEqual(hashlib.sha1(ROM).hexdigest(), exp_boost.FAST_LEVEL_SHA1)
+        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "9ebd18ee230166b24c730d21dcb06274a0b4f31e")
         self.assertEqual(len(BASE), 0x2000000)
         self.assertEqual(len(ROM), 0x2000000)
 
@@ -119,7 +112,6 @@ class BaselineIsolationTests(unittest.TestCase):
         external += [(offset, offset + 4) for _, offset, _, _, _ in CLONED_MAPS]
         external += [(0xF8A588, 0xF8A58C), (0xF8AED4, 0xF8AED8)]
         allowed = external + [(0x1B00000, 0x1B02AC0)]
-        allowed += [(exp_boost.EXP_TABLE_OFFSET, exp_boost.EXP_TABLE_OFFSET + exp_boost.TABLE_SIZE)]
 
         def is_allowed(offset):
             return any(start <= offset < end for start, end in allowed)
@@ -127,28 +119,47 @@ class BaselineIsolationTests(unittest.TestCase):
         unexpected = [i for i, (old, new) in enumerate(zip(BASE, ROM)) if old != new and not is_allowed(i)]
         self.assertEqual(unexpected, [])
 
-    def test_fast_level_tables_are_quartered_and_monotonic(self):
-        start = exp_boost.EXP_TABLE_OFFSET
-        end = start + exp_boost.TABLE_SIZE
-        self.assertEqual(BASE[start:end], exp_boost.ORIGINAL_TABLES)
-        self.assertEqual(ROM[start:end], exp_boost.FAST_LEVEL_TABLES)
-        for table in range(exp_boost.EXP_TABLE_COUNT):
-            base = table * exp_boost.EXP_TABLE_ENTRIES
-            original = [
-                struct.unpack_from("<I", exp_boost.ORIGINAL_TABLES, 4 * (base + n))[0]
-                for n in range(exp_boost.EXP_TABLE_ENTRIES)
-            ]
-            scaled = [
-                struct.unpack_from("<I", exp_boost.FAST_LEVEL_TABLES, 4 * (base + n))[0]
-                for n in range(exp_boost.EXP_TABLE_ENTRIES)
-            ]
-            self.assertEqual(scaled[0], 0)
-            self.assertEqual(scaled[1], 1)
-            self.assertTrue(all(a < b for a, b in zip(scaled, scaled[1:])))
-            for level in range(2, exp_boost.EXP_TABLE_ENTRIES):
-                self.assertEqual(scaled[level], max(original[level] // exp_boost.EXP_DIVISOR, scaled[level - 1] + 1))
-            self.assertLess(scaled[100], original[100])
-            self.assertLess(scaled[500], 2 ** 32)
+    def test_all_six_level_500_experience_tables_are_unchanged(self):
+        def medium_fast(n):
+            return n ** 3
+
+        def fast(n):
+            return 4 * n ** 3 // 5
+
+        def slow(n):
+            return 5 * n ** 3 // 4
+
+        def medium_slow(n):
+            return 6 * n ** 3 // 5 - 15 * n ** 2 + 100 * n - 140
+
+        def erratic(n):
+            if n <= 50:
+                return (100 - n) * n ** 3 // 50
+            if n <= 68:
+                return (150 - n) * n ** 3 // 100
+            if n <= 98:
+                return ((1911 - 10 * n) // 3) * n ** 3 // 500
+            if n <= 100:
+                return (160 - n) * n ** 3 // 100
+            return n ** 3 - 400000
+
+        def fluctuating(n):
+            if n <= 15:
+                return ((n + 1) // 3 + 24) * n ** 3 // 50
+            if n <= 36:
+                return (n + 14) * n ** 3 // 50
+            if n <= 100:
+                return (n // 2 + 32) * n ** 3 // 50
+            return n ** 3 + 640000
+
+        formulas = [medium_fast, erratic, fluctuating, medium_slow, fast, slow]
+        expected = bytearray()
+        for formula in formulas:
+            values = [0 if n == 0 else 1 if n == 1 else formula(n) for n in range(501)]
+            self.assertTrue(all(a <= b for a, b in zip(values[1:], values[2:])))
+            expected += b"".join(struct.pack("<I", value) for value in values)
+        self.assertEqual(ROM[0x826B00:0x826B00 + len(expected)], expected)
+        self.assertEqual(BASE[0x826B00:0x826B00 + len(expected)], expected)
 
 
 class MapIntegrationTests(unittest.TestCase):
@@ -288,10 +299,10 @@ class ScriptIntegrationTests(unittest.TestCase):
 
 class ReviewFixToolTests(unittest.TestCase):
     def test_already_fixed_input_is_idempotent(self):
-        self.assertEqual(review_fixes.apply_fixes(FIXED), FIXED)
+        self.assertEqual(review_fixes.apply_fixes(ROM), ROM)
 
     def test_reviewed_pre_fix_input_is_repaired(self):
-        pre_fix = bytearray(FIXED)
+        pre_fix = bytearray(ROM)
         patches = [
             (review_fixes.SIGNAL_MAP_ORDER_OFFSET, review_fixes.SIGNAL_MAP_ORDER_BEFORE, review_fixes.SIGNAL_MAP_ORDER_AFTER),
             (review_fixes.ITEM_TASK_ID_OFFSET, review_fixes.ITEM_TASK_ID_BEFORE, review_fixes.ITEM_TASK_ID_AFTER),
@@ -302,33 +313,24 @@ class ReviewFixToolTests(unittest.TestCase):
             self.assertEqual(pre_fix[start:end], after)
             pre_fix[start:end] = before
         self.assertEqual(hashlib.sha1(pre_fix).hexdigest(), review_fixes.REVIEWED_INPUT_SHA1)
-        self.assertEqual(review_fixes.apply_fixes(bytes(pre_fix)), FIXED)
+        self.assertEqual(review_fixes.apply_fixes(bytes(pre_fix)), ROM)
 
     def test_locator_only_fixed_input_receives_item_hook_fix(self):
-        intermediate = bytearray(FIXED)
+        intermediate = bytearray(ROM)
         for start, before, after in (
             (review_fixes.ITEM_TASK_ID_OFFSET, review_fixes.ITEM_TASK_ID_BEFORE, review_fixes.ITEM_TASK_ID_AFTER),
             (review_fixes.MENU_LIST_OFFSET, review_fixes.MENU_LIST_BEFORE, review_fixes.MENU_LIST_AFTER),
         ):
             intermediate[start:start + len(after)] = before
         self.assertEqual(hashlib.sha1(intermediate).hexdigest(), review_fixes.LOCATOR_FIXED_SHA1)
-        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), FIXED)
+        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), ROM)
 
     def test_item_hook_fixed_input_receives_multichoice_fix(self):
-        intermediate = bytearray(FIXED)
+        intermediate = bytearray(ROM)
         start = review_fixes.MENU_LIST_OFFSET
         intermediate[start:start + len(review_fixes.MENU_LIST_AFTER)] = review_fixes.MENU_LIST_BEFORE
         self.assertEqual(hashlib.sha1(intermediate).hexdigest(), review_fixes.ITEM_FIXED_SHA1)
-        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), FIXED)
-
-
-class FastLevelBoostTests(unittest.TestCase):
-    def test_already_boosted_rom_is_idempotent(self):
-        self.assertEqual(exp_boost.apply_boost(ROM), ROM)
-
-    def test_reviewed_release_receives_fast_level_tables(self):
-        self.assertEqual(hashlib.sha1(FIXED).hexdigest(), exp_boost.FIXED_INPUT_SHA1)
-        self.assertEqual(exp_boost.apply_boost(FIXED), ROM)
+        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), ROM)
 
 
 if __name__ == "__main__":
