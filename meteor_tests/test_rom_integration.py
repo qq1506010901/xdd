@@ -93,7 +93,7 @@ CLONED_MAPS = [
 class BaselineIsolationTests(unittest.TestCase):
     def test_upload_and_final_hashes_and_size(self):
         self.assertEqual(hashlib.sha1(BASE).hexdigest(), "3d2825bc6677dbd9f611267c4105cdfa9c52c441")
-        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "9ebd18ee230166b24c730d21dcb06274a0b4f31e")
+        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "3b0961767b2d87a846f39bd8dd186edaf4241187")
         self.assertEqual(len(BASE), 0x2000000)
         self.assertEqual(len(ROM), 0x2000000)
 
@@ -108,6 +108,10 @@ class BaselineIsolationTests(unittest.TestCase):
             (0xECD850, 0xECD854),
             (0xED4C3C, 0xED4C40),
             (0xEDB14C, 0xEDB150),
+            # Infinite-bag patch: CheckBagHasSpace -> always TRUE
+            (0x16CBB8, 0x16CBBC),
+            # Key-items pocket: DUMMY placeholder -> TOSS action
+            (0x73C0EE, 0x73C0EF),
         ]
         external += [(offset, offset + 4) for _, offset, _, _, _ in CLONED_MAPS]
         external += [(0xF8A588, 0xF8A58C), (0xF8AED4, 0xF8AED8)]
