@@ -11,6 +11,7 @@ REVIEWED_INPUT_SHA1 = "5c9196c8591397ac48c42e444d4e593c05b99cab"
 LOCATOR_FIXED_SHA1 = "15b4b10d53063d41bdb9fbe67c2c459392a5280b"
 ITEM_FIXED_SHA1 = "dbd6c058c1cede2c93614954acebd214e5c48636"
 REVIEWED_OUTPUT_SHA1 = "9ebd18ee230166b24c730d21dcb06274a0b4f31e"
+FAST_LEVEL_SHA1 = "743b3de5dd6cff82e56513e17ba338bec0e58aa0"
 SIGNAL_MAP_ORDER_OFFSET = 0x1B00502
 SIGNAL_MAP_ORDER_BEFORE = bytes.fromhex("04 23 05 22 cb 56 8a 56")
 SIGNAL_MAP_ORDER_AFTER = bytes.fromhex("05 23 04 22 cb 56 8a 56")
@@ -30,7 +31,7 @@ def apply_fixes(data):
     item_end = item_start + len(ITEM_TASK_ID_BEFORE)
     menu_start = MENU_LIST_OFFSET
     menu_end = menu_start + len(MENU_LIST_BEFORE)
-    if digest == REVIEWED_OUTPUT_SHA1:
+    if digest in (REVIEWED_OUTPUT_SHA1, FAST_LEVEL_SHA1):
         if data[signal_start:signal_end] != SIGNAL_MAP_ORDER_AFTER:
             raise ValueError("fixed signal locator instructions do not match the reviewed version")
         if data[item_start:item_end] != ITEM_TASK_ID_AFTER:
