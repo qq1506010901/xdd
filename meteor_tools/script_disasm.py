@@ -18,12 +18,14 @@ OPS = {
     0x18: ("subvar", 5, "vars"), 0x19: ("copyvar", 5, "vars"),
     0x1A: ("setorcopyvar", 5, "vars"),
     0x21: ("compare_var_value", 5, "vars"), 0x22: ("compare_var_var", 5, "vars"),
+    0x23: ("callnative", 5, "native"),
     0x25: ("special", 3, "special"), 0x26: ("specialvar", 5, "specialvar"),
     0x27: ("waitstate", 1, ""), 0x28: ("delay", 2, "u8"),
     0x29: ("setflag", 3, "u16"), 0x2A: ("clearflag", 3, "u16"),
     0x2B: ("checkflag", 3, "u16"), 0x2F: ("playse", 3, "u16"),
     0x30: ("waitse", 1, ""), 0x31: ("playfanfare", 3, "u16"),
-    0x32: ("waitfanfare", 1, ""), 0x4F: ("applymovement", 6, "applymovement"),
+    0x32: ("waitfanfare", 1, ""), 0x47: ("checkitem", 5, "vars"),
+    0x4F: ("applymovement", 6, "applymovement"),
     0x51: ("waitmovement", 3, "u16"), 0x53: ("removeobject", 3, "u16"),
     0x5A: ("faceplayer", 1, ""), 0x63: ("setobjectxyperm", 7, "xyperm"),
     0x65: ("setobjectmovementtype", 4, "movementtype"),
@@ -32,6 +34,7 @@ OPS = {
     0x6A: ("lock", 1, ""), 0x6B: ("releaseall", 1, ""),
     0x6C: ("release", 1, ""), 0x6D: ("waitbuttonpress", 1, ""),
     0x6E: ("yesnobox", 3, "xy"), 0x6F: ("multichoice", 5, "menu"),
+    0x83: ("buffernumberstring", 4, "buffernumber"),
     0x97: ("fadescreen", 2, "u8"), 0xA1: ("playmoncry", 5, "cry"),
     0xB6: ("setwildbattle", 11, "wild"), 0xB7: ("dowildbattle", 1, ""),
     0xC5: ("waitmoncry", 1, ""), 0xDB: ("messageinstant", 5, "msg"),
@@ -80,6 +83,10 @@ def decode(data, off, op, size, kind):
         return f"{CONDS.get(data[off + 1], str(data[off + 1]))}, 0x{u32(data, off + 2):08X}"
     if kind == "wordptr":
         return f"{data[off + 1]}, 0x{u32(data, off + 2):08X}"
+    if kind == "native":
+        return f"0x{u32(data, off + 1):08X}"
+    if kind == "buffernumber":
+        return f"{data[off + 1]}, {fmt_var(u16(data, off + 2))}"
     if kind == "vars":
         return f"{fmt_var(u16(data, off + 1))}, {fmt_var(u16(data, off + 3))}"
     if kind == "special":
