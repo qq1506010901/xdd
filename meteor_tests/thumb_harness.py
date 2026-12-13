@@ -34,12 +34,16 @@ class ThumbMachine:
         self.flags = set()
         self.bag_result = 1
         self.bag_calls = []
+        self.check_bag_calls = []
+        self.bag_quantities = {}
+        self.write_calls = []
         self.handlers = {
             0x081267E4: self._var_get,
             0x08126878: self._var_set,
             0x08126938: self._flag_set,
             0x081269E8: self._flag_clear,
             0x08126A40: self._flag_get,
+            0x0816C90C: self._check_bag_item,
             0x0816D2D0: self._add_bag_item,
         }
         self.uc.hook_add(UC_HOOK_CODE, self._code_hook)
@@ -75,20 +79,37 @@ class ThumbMachine:
         return self.vars.get(self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF, 0)
 
     def _var_set(self):
-        self.vars[self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF] = self.uc.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        var, value = self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF, self.uc.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        self.vars[var] = value
+        self.write_calls.append(("var", var, value))
         return 0
 
     def _flag_get(self):
         return int((self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF) in self.flags)
 
     def _flag_set(self):
-        self.flags.add(self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF)
+        flag = self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
+        self.flags.add(flag)
+        self.write_calls.append(("flag_set", flag))
         return 0
 
     def _flag_clear(self):
-        self.flags.discard(self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF)
+        flag = self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
+        self.flags.discard(flag)
+        self.write_calls.append(("flag_clear", flag))
         return 0
 
+    def _check_bag_item(self):
+        item = self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
+        count = self.uc.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        self.check_bag_calls.append((item, count))
+        return int(self.bag_quantities.get(item, 0) >= count)
+
     def _add_bag_item(self):
-        self.bag_calls.append((self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF, self.uc.reg_read(UC_ARM_REG_R1) & 0xFFFF))
+        item = self.uc.reg_read(UC_ARM_REG_R0) & 0xFFFF
+        count = self.uc.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        self.bag_calls.append((item, count))
+        self.write_calls.append(("bag", item, count))
+        if self.bag_result:
+            self.bag_quantities[item] = self.bag_quantities.get(item, 0) + count
         return self.bag_result

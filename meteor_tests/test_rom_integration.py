@@ -13,6 +13,10 @@ ROM_PATH = ROOT / "PokemonEmerald_MeteorAfterstory_CN500.gba"
 BASE_PATH = ROOT / ".uploads" / "b85fce9c-8152-4c34-9c05-f8a06f05442a_PokemonEmerald_Expansion_CN_fixed.gba"
 ROM = ROM_PATH.read_bytes()
 BASE = BASE_PATH.read_bytes()
+REVIEWED = bytearray(ROM)
+struct.pack_into("<I", REVIEWED, 0x111D2C, 0x0851C924)
+REVIEWED[0x1B03000:0x1B05000] = b"\xff" * 0x2000
+REVIEWED_ROM = bytes(REVIEWED)
 ROM_BASE = 0x08000000
 
 
@@ -93,7 +97,8 @@ CLONED_MAPS = [
 class BaselineIsolationTests(unittest.TestCase):
     def test_upload_and_final_hashes_and_size(self):
         self.assertEqual(hashlib.sha1(BASE).hexdigest(), "3d2825bc6677dbd9f611267c4105cdfa9c52c441")
-        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "9ebd18ee230166b24c730d21dcb06274a0b4f31e")
+        self.assertEqual(hashlib.sha1(ROM).hexdigest(), "3c556b0338c2a67ffdfc8a87e80039df7213f178")
+        self.assertEqual(hashlib.sha1(REVIEWED_ROM).hexdigest(), "9ebd18ee230166b24c730d21dcb06274a0b4f31e")
         self.assertEqual(len(BASE), 0x2000000)
         self.assertEqual(len(ROM), 0x2000000)
 
@@ -111,7 +116,8 @@ class BaselineIsolationTests(unittest.TestCase):
         ]
         external += [(offset, offset + 4) for _, offset, _, _, _ in CLONED_MAPS]
         external += [(0xF8A588, 0xF8A58C), (0xF8AED4, 0xF8AED8)]
-        allowed = external + [(0x1B00000, 0x1B02AC0)]
+        external += [(0x111D2C, 0x111D30)]
+        allowed = external + [(0x1B00000, 0x1B02AC0), (0x1B03000, 0x1B05000)]
 
         def is_allowed(offset):
             return any(start <= offset < end for start, end in allowed)
@@ -302,7 +308,7 @@ class ReviewFixToolTests(unittest.TestCase):
         self.assertEqual(review_fixes.apply_fixes(ROM), ROM)
 
     def test_reviewed_pre_fix_input_is_repaired(self):
-        pre_fix = bytearray(ROM)
+        pre_fix = bytearray(REVIEWED_ROM)
         patches = [
             (review_fixes.SIGNAL_MAP_ORDER_OFFSET, review_fixes.SIGNAL_MAP_ORDER_BEFORE, review_fixes.SIGNAL_MAP_ORDER_AFTER),
             (review_fixes.ITEM_TASK_ID_OFFSET, review_fixes.ITEM_TASK_ID_BEFORE, review_fixes.ITEM_TASK_ID_AFTER),
@@ -313,24 +319,24 @@ class ReviewFixToolTests(unittest.TestCase):
             self.assertEqual(pre_fix[start:end], after)
             pre_fix[start:end] = before
         self.assertEqual(hashlib.sha1(pre_fix).hexdigest(), review_fixes.REVIEWED_INPUT_SHA1)
-        self.assertEqual(review_fixes.apply_fixes(bytes(pre_fix)), ROM)
+        self.assertEqual(review_fixes.apply_fixes(bytes(pre_fix)), REVIEWED_ROM)
 
     def test_locator_only_fixed_input_receives_item_hook_fix(self):
-        intermediate = bytearray(ROM)
+        intermediate = bytearray(REVIEWED_ROM)
         for start, before, after in (
             (review_fixes.ITEM_TASK_ID_OFFSET, review_fixes.ITEM_TASK_ID_BEFORE, review_fixes.ITEM_TASK_ID_AFTER),
             (review_fixes.MENU_LIST_OFFSET, review_fixes.MENU_LIST_BEFORE, review_fixes.MENU_LIST_AFTER),
         ):
             intermediate[start:start + len(after)] = before
         self.assertEqual(hashlib.sha1(intermediate).hexdigest(), review_fixes.LOCATOR_FIXED_SHA1)
-        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), ROM)
+        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), REVIEWED_ROM)
 
     def test_item_hook_fixed_input_receives_multichoice_fix(self):
-        intermediate = bytearray(ROM)
+        intermediate = bytearray(REVIEWED_ROM)
         start = review_fixes.MENU_LIST_OFFSET
         intermediate[start:start + len(review_fixes.MENU_LIST_AFTER)] = review_fixes.MENU_LIST_BEFORE
         self.assertEqual(hashlib.sha1(intermediate).hexdigest(), review_fixes.ITEM_FIXED_SHA1)
-        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), ROM)
+        self.assertEqual(review_fixes.apply_fixes(bytes(intermediate)), REVIEWED_ROM)
 
 
 if __name__ == "__main__":
